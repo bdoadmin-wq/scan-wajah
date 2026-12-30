@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Wajah</title>
+<style>
+body{font-family:Arial,sans-serif;background:#15132B;color:#fff;text-align:center;margin:0;padding:20px}
+video{width:100%;max-width:360px;aspect-ratio:3/4;object-fit:cover;border-radius:50%;background:#000;border:4px solid #fff}
+video.depan{transform:scaleX(-1)}
+button{margin-top:16px;width:100%;max-width:360px;min-height:48px;border:0;border-radius:12px;background:#EE4D2D;color:#fff;font-size:16px;font-weight:700}
+button:disabled{opacity:.5}
+p{font-size:17px;min-height:48px}
+</style>
+</head>
+<body>
+<h2 id="judul">Scan Wajah</h2>
+<video id="v" playsinline muted autoplay></video>
+<p id="info">Memuat...</p>
+<button id="mulai" disabled>Mulai scan</button>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbyQGWTKAifZn9BiqVUpnTY0mcPF-Lz9nq1dl1N7QkODt8dTBQOabGeptjeKtNb747d0/exec';
+const CDN = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model';
+const tiket = new URLSearchParams(location.hash.slice(1)).get('t');
+const v = document.getElementById('v'), tombol = document.getElementById('mulai');
+const tulis = t => document.getElementById('info').textContent = t;
+const jeda = ms => new Promise(r => setTimeout(r, ms));
+let mode = '';
+
+async function api(data) {
+  let h;
+  try {
+    const r = await fetch(API, { method: 'POST', body: JSON.stringify({ tiket, ...data }) });
+    h = await r.json();
+  } catch (e) {
+    throw new Error('Tidak bisa menghubungi server. Cek link dan akses Anyone.');
+  }
+  if (!h.ok) throw new Error(h.pesan);
+  return h;
+}
+
+function lokasi() {
+  return new Promise((ok, gagal) => navigator.geolocation.getCurrentPosition(
+    p => ok({ lat: p.coords.latitude, lng: p.coords.longitude, akurasi: p.coords.accuracy }),
+    () => gagal(new Error('Lokasi tidak terbaca. Aktifkan GPS dan izinkan lokasi.')),
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+}
+
+async function pindai() {
+  const c = document.createElement('canvas');
+  const opsi = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+  const batas = Date.now() + 40000;
+  let tahap = 0, awal = null;
+  while (Date.now() < batas) {
+    await jeda(150);
+    if (!v.videoWidth) continue;
+    const s = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+    c.width = v.videoWidth * s;
+    c.height = v.videoHeight * s;
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const wajah = await faceapi.detectAllFaces(c, opsi).withFaceLandmarks();
+    if (wajah.length !== 1) { tulis(wajah.length ? 'Hanya boleh satu wajah' : 'Arahkan wajah ke kamera'); continue; }
+
+    /* posisi hidung di antara kedua sisi rahang: 0.5 = menghadap depan */
+    const p = wajah[0].landmarks.positions;
+    const r = (p[30].x - p[0].x) / (p[16].x - p[0].x);
+    const depan = r > 0.42 && r < 0.58;
+
+    if (tahap === 1) {
+      tulis('Tolehkan kepala ke samping');
+      if (r < 0.33 || r > 0.67) tahap = 2;
+      continue;
+    }
+    tulis(tahap ? 'Hadap depan lagi' : 'Hadap ke depan');
+    if (!depan) continue;
+
+    const d = await faceapi.detectSingleFace(c, opsi).withFaceLandmarks().withFaceDescriptor();
+    if (!d) continue;
+    if (!tahap) { awal = d.descriptor; tahap = 1; continue; }
+    if (faceapi.euclideanDistance(awal, d.descriptor) > 0.5) throw new Error('Wajah berubah saat scan. Ulangi.');
+    return {
+      wajah: Array.from(d.descriptor, n => Number(n.toFixed(5))),
+      foto: c.toDataURL('image/jpeg', 0.8).split(',')[1]
+    };
+  }
+  throw new Error('Waktu habis. Coba lagi.');
+}
+
+tombol.onclick = async () => {
+  tombol.disabled = true;
+  let aliran;
+  try {
+    const posisi = mode === 'absen' ? lokasi() : Promise.resolve(null);
+    posisi.catch(() => {});
+    const depan = mode === 'absen';
+    aliran = await navigator.mediaDevices.getUserMedia({ video: { facingMode: depan ? 'user' : 'environment' }, audio: false });
+    v.className = depan ? 'depan' : '';
+    v.srcObject = aliran;
+    await v.play();
+    const hasil = await pindai();
+    tulis('Mencocokkan...');
+    const jawab = await api({ aksi: 'kirim', lokasi: await posisi, ...hasil });
+    tulis(jawab.pesan + ' Tutup tab ini dan kembali ke aplikasi.');
+    tombol.hidden = true;
+  } catch (e) {
+    tulis(e.name === 'NotAllowedError' ? 'Izin kamera ditolak.' : e.message);
+    tombol.disabled = false;
+    tombol.textContent = 'Coba lagi';
+  } finally {
+    if (aliran) aliran.getTracks().forEach(t => t.stop());
+  }
+};
+
+(async () => {
+  try {
+    if (!tiket) throw new Error('Buka halaman ini dari aplikasi.');
+    const h = await api({ aksi: 'info' });
+    mode = h.mode;
+    document.getElementById('judul').textContent = (mode === 'daftar' ? 'Daftarkan: ' : 'Absen: ') + h.nama;
+    await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(CDN),
+      faceapi.nets.faceLandmark68Net.loadFromUri(CDN), faceapi.nets.faceRecognitionNet.loadFromUri(CDN)]);
+    tulis('Siap. Tekan Mulai scan.');
+    tombol.disabled = false;
+  } catch (e) {
+    tulis(e.message);
+  }
+})();
+</script>
+</body>
+</html>
